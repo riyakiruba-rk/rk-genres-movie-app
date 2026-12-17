@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RK genres — Movie Discovery & Watchlist</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-content">
+      <div class="brand" id="home-logo">
+        <span class="brand-badge">RK</span>
+        <span class="brand-text">genres</span>
+      </div>
+
+      <nav class="nav-links">
+        <button class="nav-btn active" id="nav-home">Home</button>
+        <button class="nav-btn" id="nav-watchlist">
+          Watchlist <span class="pill-count" id="nav-watchlist-count">0</span>
+        </button>
+      </nav>
+
+      <form id="search-form" class="search-form">
+        <input
+          type="text"
+          id="search-input"
+          placeholder="Search movies..."
+          aria-label="Search movies"
+        />
+        <button type="submit" class="btn-primary">Search</button>
+      </form>
+    </div>
+  </header>
+
+  <section class="hero" id="hero-banner">
+    <div class="hero-overlay"></div>
+    <div class="container hero-content">
+      <span class="hero-tag" id="hero-tag">Featured Tonight</span>
+      <h1 id="hero-title">RK genres</h1>
+      <p id="hero-overview">
+        Explore trending cinema, filter effortlessly by genre, check full cast lists, movie runtimes, and viewer reviews.
+      </p>
+      <div class="hero-actions">
+        <button class="btn-primary" id="hero-details-btn">View Details & Cast</button>
+        <button class="btn-outline" id="hero-explore-btn">Browse Genres</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="genres-bar" id="genres-section">
+    <div class="container">
+      <div class="genres-list" id="genres-list">
+        <button class="genre-chip active" data-genre="all">All Trending</button>
+      </div>
+    </div>
+  </section>
+
+  <main class="container main-layout">
+    <section class="movies-section">
+      <div class="section-header">
+        <h2 id="section-title">Trending Movies</h2>
+        <span id="status-message" class="status-text"></span>
+      </div>
+      <div id="movies-grid" class="movies-grid"></div>
+    </section>
+
+    <aside class="watchlist-panel" id="watchlist-panel">
+      <div class="section-header">
+        <h2>My Watchlist (<span id="watchlist-count">0</span>)</h2>
+      </div>
+      <div id="watchlist-items" class="watchlist-items"></div>
+    </aside>
+  </main>
+
+  <div class="modal-backdrop hidden" id="movie-modal">
+    <div class="modal-card">
+      <button class="modal-close" id="modal-close" aria-label="Close modal">&times;</button>
+      <div id="modal-body">
+        <p class="loading-text">Loading movie details...</p>
+      </div>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <div class="container">
+      <p><strong>RK genres</strong> — Movie Discovery & Watchlist. This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
