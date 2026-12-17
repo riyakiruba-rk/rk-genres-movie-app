@@ -12,6 +12,30 @@ const WATCHLIST_FILE = path.join(__dirname, "watchlist.json");
 app.use(cors());
 app.use(express.json());
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableNetworkError(err) {
+  const retryableCodes = new Set([
+    "ECONNRESET",
+    "ETIMEDOUT",
+    "ECONNREFUSED",
+    "EAI_AGAIN",
+    "UND_ERR_SOCKET",
+    "UND_ERR_CONNECT_TIMEOUT",
+  ]);
+  const code = err?.code || err?.cause?.code;
+  return Boolean(code && retryableCodes.has(code));
+}
+
+function logError(label, err) {
+  console.error(`${label}:`, err.message);
+  if (err.cause) {
+    console.error("Underlying cause:", err.cause);
+  }
+}
+
 // Helper: Read watchlist.json
 async function readWatchlist() {
   try {
@@ -44,12 +68,12 @@ function formatMovie(movie) {
       : "https://via.placeholder.com/500x750?text=No+Poster",
     backdropUrl: movie.backdrop_path
       ? `https://image.tmdb.org/t/p/original${movie.backdrop_path}`
-      : null
+      : null,
   };
 }
 
-// Helper: Fetch from TMDB safely (supports both v3 API key and v4 Bearer token)
-async function tmdbFetch(endpoint) {
+// Helper: Fetch from TMDB safely (supports both v3 API key and v4 Bearer token + retries)
+async function tmdbFetch(endpoint, maxAttempts = 3) {
   const token = (process.env.TMDB_API_KEY || "").trim();
   if (!token) {
     throw new Error("TMDB_API_KEY is missing in .env");
@@ -65,11 +89,27 @@ async function tmdbFetch(endpoint) {
     ? { Authorization: `Bearer ${token}`, Accept: "application/json" }
     : { Accept: "application/json" };
 
-  const response = await fetch(url, { headers });
-  if (!response.ok) {
-    throw new Error(`TMDB request failed with status ${response.status}`);
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const response = await fetch(url, { headers });
+      if (!response.ok) {
+        const errorBody = await response.text().catch(() => "");
+        throw new Error(
+          `TMDB request failed with status ${response.status}${errorBody ? `: ${errorBody}` : ""}`
+        );
+      }
+      return await response.json();
+    } catch (err) {
+      lastError = err;
+      if (!isRetryableNetworkError(err) || attempt === maxAttempts) {
+        throw err;
+      }
+      await sleep(300 * attempt);
+    }
   }
-  return response.json();
+
+  throw lastError;
 }
 
 // GET /api/genres — Get official movie genres
@@ -78,8 +118,11 @@ app.get("/api/genres", async (req, res) => {
     const data = await tmdbFetch("/genre/movie/list?language=en-US");
     res.json({ genres: data.genres || [] });
   } catch (err) {
-    console.error("Error fetching genres:", err.message);
-    res.status(500).json({ error: "Failed to load genres" });
+    logError("Error fetching genres", err);
+    res.status(502).json({
+      error: "Failed to load genres",
+      details: err.cause?.code || err.message,
+    });
   }
 });
 
@@ -90,8 +133,11 @@ app.get("/api/movies/trending", async (req, res) => {
     const movies = (data.results || []).map(formatMovie);
     res.json({ movies });
   } catch (err) {
-    console.error("Error fetching trending movies:", err.message);
-    res.status(500).json({ error: "Failed to load trending movies" });
+    logError("Error fetching trending movies", err);
+    res.status(502).json({
+      error: "Failed to load trending movies",
+      details: err.cause?.code || err.message,
+    });
   }
 });
 
@@ -105,8 +151,11 @@ app.get("/api/movies/genre/:genreId", async (req, res) => {
     const movies = (data.results || []).map(formatMovie);
     res.json({ movies });
   } catch (err) {
-    console.error("Error fetching genre movies:", err.message);
-    res.status(500).json({ error: "Failed to load movies for this genre" });
+    logError("Error fetching genre movies", err);
+    res.status(502).json({
+      error: "Failed to load movies for this genre",
+      details: err.cause?.code || err.message,
+    });
   }
 });
 
@@ -117,42 +166,69 @@ app.get("/api/movies/search", async (req, res) => {
     return res.status(400).json({ error: "Search query 'q' is required" });
   }
   try {
-    const data = await tmdbFetch(`/search/movie?query=${encodeURIComponent(query)}`);
+    const data = await tmdbFetch(
+      `/search/movie?query=${encodeURIComponent(query)}`
+    );
     const movies = (data.results || []).map(formatMovie);
     res.json({ movies });
   } catch (err) {
-    console.error("Error searching movies:", err.message);
-    res.status(500).json({ error: "Failed to search movies" });
+    logError("Error searching movies", err);
+    res.status(502).json({
+      error: "Failed to search movies",
+      details: err.cause?.code || err.message,
+    });
   }
 });
 
 // GET /api/movies/:id/details — Full movie details (runtime, cast, reviews)
 app.get("/api/movies/:id/details", async (req, res) => {
-  const { id } = req.params;
-  try {
-    const data = await tmdbFetch(
-      `/movie/${encodeURIComponent(id)}?append_to_response=credits,reviews`
-    );
+  const movieId = Number(req.params.id);
+  if (!Number.isInteger(movieId) || movieId <= 0) {
+    return res.status(400).json({ error: "Invalid movie ID" });
+  }
 
-    const runtimeMinutes = data.runtime || 0;
+  try {
+    const [movieResult, creditsResult, reviewsResult] =
+      await Promise.allSettled([
+        tmdbFetch(`/movie/${movieId}?language=en-US`),
+        tmdbFetch(`/movie/${movieId}/credits?language=en-US`),
+        tmdbFetch(`/movie/${movieId}/reviews?language=en-US`),
+      ]);
+
+    if (movieResult.status !== "fulfilled") {
+      throw movieResult.reason;
+    }
+
+    const data = movieResult.value;
+    const creditsData =
+      creditsResult.status === "fulfilled" ? creditsResult.value : {};
+    const reviewsData =
+      reviewsResult.status === "fulfilled" ? reviewsResult.value : {};
+
+    const runtimeMinutes = Number(data.runtime) || 0;
     const hours = Math.floor(runtimeMinutes / 60);
     const mins = runtimeMinutes % 60;
-    const formattedRuntime = runtimeMinutes > 0 ? `${hours}h ${mins}m` : "N/A";
+    const formattedRuntime =
+      runtimeMinutes > 0 ? `${hours}h ${mins}m` : "N/A";
 
-    const cast = (data.credits?.cast || []).slice(0, 8).map((actor) => ({
-      name: actor.name,
-      character: actor.character || "Cast",
-      profileUrl: actor.profile_path
-        ? `https://image.tmdb.org/t/p/w185${actor.profile_path}`
-        : "https://via.placeholder.com/185x278?text=No+Photo"
-    }));
+    const cast = Array.isArray(creditsData.cast)
+      ? creditsData.cast.slice(0, 8).map((actor) => ({
+          name: actor.name || "Unknown Actor",
+          character: actor.character || "Cast",
+          profileUrl: actor.profile_path
+            ? `https://image.tmdb.org/t/p/w185${actor.profile_path}`
+            : "https://via.placeholder.com/185x278?text=No+Photo",
+        }))
+      : [];
 
-    const reviews = (data.reviews?.results || []).slice(0, 3).map((review) => ({
-      author: review.author || "Viewer",
-      rating: review.author_details?.rating || null,
-      content: review.content || "",
-      createdAt: review.created_at ? review.created_at.slice(0, 10) : ""
-    }));
+    const reviews = Array.isArray(reviewsData.results)
+      ? reviewsData.results.slice(0, 3).map((review) => ({
+          author: review.author || "Viewer",
+          rating: review.author_details?.rating ?? null,
+          content: review.content || "",
+          createdAt: review.created_at ? review.created_at.slice(0, 10) : "",
+        }))
+      : [];
 
     res.json({
       id: data.id,
@@ -162,7 +238,7 @@ app.get("/api/movies/:id/details", async (req, res) => {
       releaseDate: data.release_date || "N/A",
       rating: data.vote_average ? Number(data.vote_average.toFixed(1)) : 0,
       runtime: formattedRuntime,
-      genres: (data.genres || []).map((g) => g.name),
+      genres: Array.isArray(data.genres) ? data.genres.map((g) => g.name) : [],
       posterUrl: data.poster_path
         ? `https://image.tmdb.org/t/p/w500${data.poster_path}`
         : "https://via.placeholder.com/500x750?text=No+Poster",
@@ -170,11 +246,14 @@ app.get("/api/movies/:id/details", async (req, res) => {
         ? `https://image.tmdb.org/t/p/original${data.backdrop_path}`
         : null,
       cast,
-      reviews
+      reviews,
     });
   } catch (err) {
-    console.error("Error fetching movie details:", err.message);
-    res.status(500).json({ error: "Failed to load movie details" });
+    logError("Error fetching movie details", err);
+    res.status(502).json({
+      error: "Failed to load movie details",
+      details: err.cause?.code || err.message,
+    });
   }
 });
 
@@ -184,6 +263,7 @@ app.get("/api/watchlist", async (req, res) => {
     const watchlist = await readWatchlist();
     res.json({ watchlist });
   } catch (err) {
+    logError("Error reading watchlist", err);
     res.status(500).json({ error: "Failed to load watchlist" });
   }
 });
@@ -201,17 +281,19 @@ app.post("/api/watchlist", async (req, res) => {
     const newItem = {
       id: Number(id),
       title,
-      posterUrl: posterUrl || "https://via.placeholder.com/500x750?text=No+Poster",
+      posterUrl:
+        posterUrl || "https://via.placeholder.com/500x750?text=No+Poster",
       rating: rating || 0,
       releaseDate: releaseDate || "N/A",
       overview: overview || "",
       status: "Watch Later",
-      addedAt: new Date().toISOString()
+      addedAt: new Date().toISOString(),
     };
     watchlist.unshift(newItem);
     await writeWatchlist(watchlist);
     res.status(201).json({ item: newItem, watchlist });
   } catch (err) {
+    logError("Error adding to watchlist", err);
     res.status(500).json({ error: "Failed to add to watchlist" });
   }
 });
@@ -230,6 +312,7 @@ app.patch("/api/watchlist/:id", async (req, res) => {
     await writeWatchlist(watchlist);
     res.json({ item: target, watchlist });
   } catch (err) {
+    logError("Error updating watchlist status", err);
     res.status(500).json({ error: "Failed to update status" });
   }
 });
@@ -242,6 +325,7 @@ app.delete("/api/watchlist/:id", async (req, res) => {
     await writeWatchlist(filtered);
     res.json({ message: "Removed", watchlist: filtered });
   } catch (err) {
+    logError("Error removing from watchlist", err);
     res.status(500).json({ error: "Failed to remove item" });
   }
 });
