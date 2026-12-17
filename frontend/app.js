@@ -1,4 +1,4 @@
-const API_BASE = "http://localhost:5000/api";
+const API_BASE = "https://rk-genres-movie-app-1.onrender.com";
 
 const heroBanner = document.getElementById("hero-banner");
 const heroTitle = document.getElementById("hero-title");
